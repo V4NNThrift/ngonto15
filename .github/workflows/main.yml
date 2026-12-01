@@ -14,8 +14,8 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
-          netsh advfirewall firewall delete rule name="RDP-Tailscale"
-          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
+          netsh advfirewall firewall delete rule name="RDP"
+          netsh advfirewall firewall add rule name="RDP" dir=in action=allow protocol=TCP localport=3389
           Restart-Service -Name TermService -Force
 
       - name: Set Administrator Password
@@ -25,51 +25,53 @@ jobs:
           net user $adminUser $password
           echo "RDP_CREDS=User: $adminUser | Password: $password" >> $env:GITHUB_ENV
 
-      - name: Auto-Install Paket Coding & Leecher
+      - name: Auto-Install Node.js, Python & ADB
         run: |
-          Write-Host "Menginstal Tools (VS Code, Node.js, Git, Npp, 7Zip) & Leecher (IDM, qBittorrent, Rclone)..."
-          choco install vscode nodejs-lts python git notepadplusplus 7zip internet-download-manager qbittorrent rclone -y --no-progress
-          
-          Write-Host "Menginstal PM2 (Process Manager) secara global..."
-          npm install -g pm2
-          
-          Write-Host "Mengunduh dan menyiapkan Pawno..."
-          $pawnoDir = "C:\Pawno"
-          if (-not (Test-Path $pawnoDir)) {
-              New-Item -ItemType Directory -Force -Path $pawnoDir
-              $pawnUrl = "https://github.com/pawn-lang/compiler/releases/download/v3.10.10/pawnc-3.10.10-windows.zip"
-              $zipPath = "$env:TEMP\pawno.zip"
-              Invoke-WebRequest -Uri $pawnUrl -OutFile $zipPath
-              Expand-Archive -Path $zipPath -DestinationPath $pawnoDir -Force
-              Remove-Item $zipPath -Force
-          }
+          Write-Host "Menginstal Node.js, Python & ADB..."
+          choco install nodejs-lts python adb -y --no-progress
 
-
-      - name: Install Tailscale
+      - name: Auto-Install Frida
         run: |
-          $tsUrl = "https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi"
-          $installerPath = "$env:TEMP\tailscale.msi"
-          Invoke-WebRequest -Uri $tsUrl -OutFile $installerPath
-          Start-Process msiexec.exe -ArgumentList "/i", "`"$installerPath`"", "/quiet", "/norestart" -Wait
-          Remove-Item $installerPath -Force
+          Write-Host "Menginstal Frida Tools..."
+          py -m pip install --upgrade pip
+          py -m pip install frida-tools
+          Write-Host "Verifikasi:"
+          frida --version
+          adb version
 
-      - name: Establish Tailscale Connection
+      - name: Setup SSH Reverse Tunnel (via VPS)
         run: |
-          & "$env:ProgramFiles\Tailscale\tailscale.exe" up --authkey=${{ secrets.TAILSCALE_AUTH_KEY }} --hostname=gh-runner-$env:GITHUB_RUN_ID
-          $tsIP = $null
-          $retries = 0
-          while (-not $tsIP -and $retries -lt 10) {
-              $tsIP = & "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4
+          $keyPath = "$env:TEMP\vps-relay"
+          @"
+          ${{ secrets.VPS_SSH_KEY }}
+          "@ | Out-File -FilePath $keyPath -Encoding ascii
+          icacls $keyPath /inheritance:r
+          icacls $keyPath /grant:r "$($env:USERNAME):(R)"
+          $vpsHost = "${{ secrets.VPS_HOST }}"
+          $vpsUser = "${{ secrets.VPS_USER }}"
+          if (-not $vpsUser) { $vpsUser = "root" }
+          Start-Process ssh.exe -ArgumentList @(
+            "-i", $keyPath,
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ServerAliveInterval=30",
+            "-o", "ExitOnForwardFailure=yes",
+            "-N",
+            "-R", "13389:localhost:3389",
+            "$vpsUser@$vpsHost"
+          ) -WindowStyle Hidden
+          $ok = $false
+          for ($i = 0; $i -lt 10; $i++) {
+              $check = ssh -i $keyPath -o StrictHostKeyChecking=accept-new "$vpsUser@$vpsHost" "ss -tln | grep ':13389'" 2>$null
+              if ($check) { $ok = $true; break }
               Start-Sleep -Seconds 5
-              $retries++
           }
-          if (-not $tsIP) { exit 1 }
-          echo "TAILSCALE_IP=$tsIP" >> $env:GITHUB_ENV
-      
+          if (-not $ok) { Write-Error "Tunnel SSH gagal naik"; exit 1 }
+          echo "RDP_ADDRESS=$($vpsHost):13389" >> $env:GITHUB_ENV
+
       - name: Maintain Connection
         run: |
           Write-Host "`n=== RDP ACCESS ==="
-          Write-Host "Address: $env:TAILSCALE_IP"
+          Write-Host "Address: $env:RDP_ADDRESS"
           Write-Host "$(echo $env:RDP_CREDS)"
           Write-Host "==================`n"
           while ($true) {
