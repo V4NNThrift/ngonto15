@@ -30,15 +30,6 @@ jobs:
           Write-Host "Menginstal Node.js, Python & ADB..."
           choco install nodejs-lts python adb -y --no-progress
 
-      - name: Auto-Install Frida
-        run: |
-          Write-Host "Menginstal Frida Tools..."
-          py -m pip install --upgrade pip
-          py -m pip install frida-tools
-          Write-Host "Verifikasi:"
-          frida --version
-          adb version
-
       - name: Setup SSH Reverse Tunnel (via VPS)
         run: |
           $keyPath = "$env:TEMP\vps-relay"
